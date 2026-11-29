@@ -53,7 +53,7 @@ public partial class DiscordUtilities
             }
         }
         // Relinking requires a new Discord role check, not an automatic grant.
-        if (linked && Config.Verification.Enabled)
+        if (linked && Config.CommandBlocker.Enabled && Config.Verification.Enabled)
             _ = HasVerifiedDiscordRole(steamId);
     }
 
@@ -300,6 +300,24 @@ public partial class DiscordUtilities
             StringComparer.OrdinalIgnoreCase);
         if (_blockerCommands.Count == 0) return;
         _commandBlockerHooked = true;
+        // A map change can keep the same player slot and SteamID without a
+        // disconnect event. Invalidate every old role decision at map load.
+        // Increment generations so responses from the previous map are ignored.
+        Core.Event.OnMapLoad += (@event) =>
+        {
+            lock (_roleLock)
+            {
+                var steamIds = _roleGenerations.Keys
+                    .Concat(_roleChecks.Keys)
+                    .Concat(_roleSlots.Values)
+                    .Distinct().ToArray();
+                foreach (var steamId in steamIds)
+                    InvalidateRole(steamId);
+                _roleSlots.Clear();
+            }
+        };
+        Core.Event.OnClientPutInServer += OnBlockerJoined;
+        Core.Event.OnClientDisconnected += OnBlockerDisconnected;
 
         // CS2_Admin approach: intercept both chat commands (!ws / /ws)
         // and console commands (ws, say "!ws", say_team "!ws").
