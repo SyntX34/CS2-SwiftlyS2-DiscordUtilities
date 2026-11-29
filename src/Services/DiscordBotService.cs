@@ -322,6 +322,9 @@ public sealed class DiscordBotService : IDisposable
         catch (Exception ex) { logger.LogError(ex, "[DiscordUtilities] Button ACK failed"); }
     }
 
+    // Discord does not allow ordinary webhooks to own non-link interaction buttons.
+    // Resolve the channel from the configured webhook URL, then send using the bot token.
+    // Reuse a bot-owned verification panel after an upgrade even if the old release did not persist its ID.
     public static async Task<string?> FindExistingPanelAsync(string token, string channelId, string customId, ILogger logger)
     {
         try
@@ -352,6 +355,7 @@ public sealed class DiscordBotService : IDisposable
         return null;
     }
 
+    // Read the actual Discord message so report buttons remain usable after a server/plugin restart.
     public static async Task<DiscordEmbed?> GetInteractiveReportEmbedAsync(string token, string channelId,
         string messageId, string expectedCustomId, ILogger logger)
     {
@@ -370,6 +374,7 @@ public sealed class DiscordBotService : IDisposable
             }
             using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
             var root = doc.RootElement;
+            // Only handle messages containing the expected report button.
             if (!root.TryGetProperty("components", out var rows) || rows.ValueKind != JsonValueKind.Array)
                 return null;
             var found = false;
@@ -387,6 +392,7 @@ public sealed class DiscordBotService : IDisposable
             if (!found || !root.TryGetProperty("embeds", out var embeds) || embeds.GetArrayLength() == 0)
                 return null;
             var embed = JsonSerializer.Deserialize<DiscordEmbed>(embeds[0].GetRawText());
+            // A handled report is never reopened, even after a restart.
             if (embed?.Color == 0x57F287) return null;
             return embed;
         }
@@ -419,6 +425,8 @@ public sealed class DiscordBotService : IDisposable
             req.Headers.Add("Authorization", $"Bot {token}");
             req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
             using var res = await _httpClient.SendAsync(req);
+            // A manually deleted panel cannot be PATCHed. Recreate it only for 404;
+            // do not create duplicates on timeouts, permission errors or rate limits.
             if (res.StatusCode == System.Net.HttpStatusCode.NotFound && messageId != null &&
                 !customId.StartsWith("discordutilities:handle:", StringComparison.Ordinal) &&
                 !customId.StartsWith("discordutilities:bughandle:", StringComparison.Ordinal))
@@ -500,7 +508,6 @@ public sealed class DiscordBotService : IDisposable
             return false;
         }
     }
-
     public static async Task<bool> RemoveGuildMemberRoleAsync(string botToken, string guildId, string userId, string roleId, ILogger? logger = null)
     {
         if (string.IsNullOrWhiteSpace(botToken) || string.IsNullOrWhiteSpace(guildId) ||
@@ -521,4 +528,5 @@ public sealed class DiscordBotService : IDisposable
             return false;
         }
     }
+
 }
