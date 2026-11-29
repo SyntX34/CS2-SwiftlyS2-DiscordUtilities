@@ -64,8 +64,6 @@ public sealed class DiscordBotService : IDisposable
             {
                 _webSocket = new ClientWebSocket();
                 await _webSocket.ConnectAsync(new Uri("wss://gateway.discord.gg/?v=10&encoding=json"), ct);
-                if (_isDebugEnabled())
-                    _logger.LogInformation("[DiscordUtilities] Connected to Discord Gateway");
 
                 var receiveBuffer = new byte[8192];
 
@@ -79,8 +77,6 @@ public sealed class DiscordBotService : IDisposable
 
                         if (result.MessageType == WebSocketMessageType.Close)
                         {
-                            if (_isDebugEnabled())
-                                _logger.LogInformation("[DiscordUtilities] Discord Gateway received close frame: {Status} ({Desc})", result.CloseStatus, result.CloseStatusDescription);
                             try
                             {
                                 await _webSocket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Closing", ct);
@@ -182,13 +178,6 @@ public sealed class DiscordBotService : IDisposable
                 var t = root.GetProperty("t").GetString();
                 if (t == "READY")
                 {
-                    _logger.LogInformation("[DiscordUtilities] Discord Gateway READY; listening for messages in channel {Channel}", channelId);
-                    if (_isDebugEnabled())
-                    {
-                        var user = root.GetProperty("d").GetProperty("user");
-                        var botName = user.GetProperty("username").GetString() ?? "Bot";
-                        _logger.LogInformation("[DiscordUtilities] Discord Bot successfully logged in as: {BotName}", botName);
-                    }
                 }
                 else if (t == "INTERACTION_CREATE" && _onButton != null)
                 {
@@ -213,16 +202,6 @@ public sealed class DiscordBotService : IDisposable
                     var d = root.GetProperty("d");
                     var msgChannelId = d.GetProperty("channel_id").GetString();
 
-                    if (_isDebugEnabled())
-                    {
-                        var author = d.TryGetProperty("author", out var auth) ? auth : default;
-                        var isBot = author.ValueKind != JsonValueKind.Undefined && author.TryGetProperty("bot", out var b) && b.GetBoolean();
-                        var name = author.ValueKind != JsonValueKind.Undefined && author.TryGetProperty("username", out var u) ? u.GetString() ?? "" : "";
-                        var text = d.TryGetProperty("content", out var c) ? c.GetString() ?? "" : "";
-                        _logger.LogInformation("[DiscordUtilities] [Gateway Event] MESSAGE_CREATE in channel {EventChannel} (Configured: {ConfigChannel}) from {User} (IsBot: {IsBot}): {Text}",
-                            msgChannelId, channelId, name, isBot, text);
-                    }
-
                     if (string.Equals(msgChannelId, channelId, StringComparison.OrdinalIgnoreCase))
                     {
                         var author = d.GetProperty("author");
@@ -239,7 +218,6 @@ public sealed class DiscordBotService : IDisposable
 
                             if (!string.IsNullOrWhiteSpace(content))
                             {
-                                _logger.LogInformation("[DiscordUtilities] Relaying Discord message from {Author} to CS2", authorName);
                                 _onMessageReceived(authorName, content);
                                 _onRawMessageReceived?.Invoke(msgChannelId ?? "", authorId, authorName, content);
                             }
@@ -344,9 +322,6 @@ public sealed class DiscordBotService : IDisposable
         catch (Exception ex) { logger.LogError(ex, "[DiscordUtilities] Button ACK failed"); }
     }
 
-    // Discord does not allow ordinary webhooks to own non-link interaction buttons.
-    // Resolve the channel from the configured webhook URL, then send using the bot token.
-    // Reuse a bot-owned verification panel after an upgrade even if the old release did not persist its ID.
     public static async Task<string?> FindExistingPanelAsync(string token, string channelId, string customId, ILogger logger)
     {
         try
@@ -377,18 +352,66 @@ public sealed class DiscordBotService : IDisposable
         return null;
     }
 
+    public static async Task<DiscordEmbed?> GetInteractiveReportEmbedAsync(string token, string channelId,
+        string messageId, string expectedCustomId, ILogger logger)
+    {
+        if (string.IsNullOrWhiteSpace(token) || string.IsNullOrWhiteSpace(channelId) ||
+            string.IsNullOrWhiteSpace(messageId)) return null;
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get,
+                $"https://discord.com/api/v10/channels/{channelId}/messages/{messageId}");
+            req.Headers.Add("Authorization", $"Bot {token}");
+            using var res = await _httpClient.SendAsync(req);
+            if (!res.IsSuccessStatusCode)
+            {
+                logger.LogWarning("[DiscordUtilities] Could not load report message from Discord ({Status})", res.StatusCode);
+                return null;
+            }
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("components", out var rows) || rows.ValueKind != JsonValueKind.Array)
+                return null;
+            var found = false;
+            foreach (var row in rows.EnumerateArray())
+            {
+                if (!row.TryGetProperty("components", out var buttons) || buttons.ValueKind != JsonValueKind.Array) continue;
+                foreach (var button in buttons.EnumerateArray())
+                {
+                    if (!button.TryGetProperty("custom_id", out var id) || id.GetString() != expectedCustomId) continue;
+                    if (button.TryGetProperty("disabled", out var disabled) && disabled.ValueKind == JsonValueKind.True)
+                        return null;
+                    found = true;
+                }
+            }
+            if (!found || !root.TryGetProperty("embeds", out var embeds) || embeds.GetArrayLength() == 0)
+                return null;
+            var embed = JsonSerializer.Deserialize<DiscordEmbed>(embeds[0].GetRawText());
+            if (embed?.Color == 0x57F287) return null;
+            return embed;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "[DiscordUtilities] Failed to read existing Discord report");
+            return null;
+        }
+    }
+
     public static async Task<string?> UpsertInteractiveEmbedAsync(string token, string channelId,
-        DiscordEmbed embed, string customId, string buttonLabel, string? messageId = null)
+        DiscordEmbed embed, string customId, string buttonLabel, string? messageId = null,
+        string? content = null, bool disableButton = false)
     {
         if (string.IsNullOrWhiteSpace(token) || string.IsNullOrWhiteSpace(channelId)) return null;
         try
         {
             var payload = new
             {
+                content,
+                allowed_mentions = new { parse = new[] { "roles", "users", "everyone" } },
                 embeds = new[] { embed },
                 components = new[] { new { type = 1, components = new[] { new
                 {
-                    type = 2, style = 1, custom_id = customId, label = buttonLabel
+                    type = 2, style = 1, custom_id = customId, label = buttonLabel, disabled = disableButton
                 } } } }
             };
             using var req = new HttpRequestMessage(messageId == null ? HttpMethod.Post : HttpMethod.Patch,
@@ -396,9 +419,9 @@ public sealed class DiscordBotService : IDisposable
             req.Headers.Add("Authorization", $"Bot {token}");
             req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
             using var res = await _httpClient.SendAsync(req);
-            // A manually deleted panel cannot be PATCHed. Recreate it only for 404;
-            // do not create duplicates on timeouts, permission errors or rate limits.
-            if (res.StatusCode == System.Net.HttpStatusCode.NotFound && messageId != null)
+            if (res.StatusCode == System.Net.HttpStatusCode.NotFound && messageId != null &&
+                !customId.StartsWith("discordutilities:handle:", StringComparison.Ordinal) &&
+                !customId.StartsWith("discordutilities:bughandle:", StringComparison.Ordinal))
                 return await UpsertInteractiveEmbedAsync(token, channelId, embed, customId, buttonLabel);
             if (!res.IsSuccessStatusCode) return null;
             using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
@@ -416,8 +439,8 @@ public sealed class DiscordBotService : IDisposable
         {
             using var req = new HttpRequestMessage(HttpMethod.Post, $"https://discord.com/api/v10/channels/{channelId}/messages");
             req.Headers.Add("Authorization", $"Bot {botToken}");
-            var payload = JsonSerializer.Serialize(new { content });
-            req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+            var payload = new { content };
+            req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
             using var res = await _httpClient.SendAsync(req);
             if (!res.IsSuccessStatusCode)
                 logger?.LogWarning("[DiscordUtilities] Failed to send Discord message ({Status})", res.StatusCode);
@@ -477,6 +500,7 @@ public sealed class DiscordBotService : IDisposable
             return false;
         }
     }
+
     public static async Task<bool> RemoveGuildMemberRoleAsync(string botToken, string guildId, string userId, string roleId, ILogger? logger = null)
     {
         if (string.IsNullOrWhiteSpace(botToken) || string.IsNullOrWhiteSpace(guildId) ||
@@ -497,5 +521,4 @@ public sealed class DiscordBotService : IDisposable
             return false;
         }
     }
-
 }
