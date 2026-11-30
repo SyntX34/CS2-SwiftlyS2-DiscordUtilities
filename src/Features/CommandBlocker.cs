@@ -183,10 +183,13 @@ public partial class DiscordUtilities
 
     private void EnsureJoinRoleCheckHooked()
     {
-        if (_joinRoleCheckHooked) return;
+        if (!Config.CommandBlocker.Enabled || _joinRoleCheckHooked) return;
         _joinRoleCheckHooked = true;
         Core.Event.OnClientPutInServer += OnBlockerJoined;
         Core.Event.OnClientDisconnected += OnBlockerDisconnected;
+        // A map change can keep the same player slot and SteamID without a
+        // disconnect event. Invalidate every old role decision at map load.
+        // Increment generations so responses from the previous map are ignored.
         Core.Event.OnMapLoad += (@event) =>
         {
             lock (_roleLock)
@@ -208,7 +211,7 @@ public partial class DiscordUtilities
 
     private void PollJoiningPlayersForRoleCheck()
     {
-        if (!Config.Verification.Enabled) return;
+        if (!Config.CommandBlocker.Enabled || !Config.Verification.Enabled) return;
 
         foreach (var player in Core.PlayerManager.GetAllPlayers())
         {
@@ -259,7 +262,7 @@ public partial class DiscordUtilities
             _joinPollAttempts.Remove(e.PlayerId);
         }
 
-        if (Config.Verification.Enabled)
+        if (Config.CommandBlocker.Enabled && Config.Verification.Enabled)
         {
             _ = HasVerifiedDiscordRole(player.SteamID);
         }
@@ -300,24 +303,6 @@ public partial class DiscordUtilities
             StringComparer.OrdinalIgnoreCase);
         if (_blockerCommands.Count == 0) return;
         _commandBlockerHooked = true;
-        // A map change can keep the same player slot and SteamID without a
-        // disconnect event. Invalidate every old role decision at map load.
-        // Increment generations so responses from the previous map are ignored.
-        Core.Event.OnMapLoad += (@event) =>
-        {
-            lock (_roleLock)
-            {
-                var steamIds = _roleGenerations.Keys
-                    .Concat(_roleChecks.Keys)
-                    .Concat(_roleSlots.Values)
-                    .Distinct().ToArray();
-                foreach (var steamId in steamIds)
-                    InvalidateRole(steamId);
-                _roleSlots.Clear();
-            }
-        };
-        Core.Event.OnClientPutInServer += OnBlockerJoined;
-        Core.Event.OnClientDisconnected += OnBlockerDisconnected;
 
         // CS2_Admin approach: intercept both chat commands (!ws / /ws)
         // and console commands (ws, say "!ws", say_team "!ws").
