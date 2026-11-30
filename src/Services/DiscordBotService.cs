@@ -64,6 +64,8 @@ public sealed class DiscordBotService : IDisposable
             {
                 _webSocket = new ClientWebSocket();
                 await _webSocket.ConnectAsync(new Uri("wss://gateway.discord.gg/?v=10&encoding=json"), ct);
+                if (_isDebugEnabled())
+                    _logger.LogInformation("[DiscordUtilities] Connected to Discord Gateway");
 
                 var receiveBuffer = new byte[8192];
 
@@ -77,6 +79,8 @@ public sealed class DiscordBotService : IDisposable
 
                         if (result.MessageType == WebSocketMessageType.Close)
                         {
+                            if (_isDebugEnabled())
+                                _logger.LogInformation("[DiscordUtilities] Discord Gateway received close frame: {Status} ({Desc})", result.CloseStatus, result.CloseStatusDescription);
                             try
                             {
                                 await _webSocket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Closing", ct);
@@ -178,6 +182,13 @@ public sealed class DiscordBotService : IDisposable
                 var t = root.GetProperty("t").GetString();
                 if (t == "READY")
                 {
+                    _logger.LogInformation("[DiscordUtilities] Discord Gateway READY; listening for messages in channel {Channel}", channelId);
+                    if (_isDebugEnabled())
+                    {
+                        var user = root.GetProperty("d").GetProperty("user");
+                        var botName = user.GetProperty("username").GetString() ?? "Bot";
+                        _logger.LogInformation("[DiscordUtilities] Discord Bot successfully logged in as: {BotName}", botName);
+                    }
                 }
                 else if (t == "INTERACTION_CREATE" && _onButton != null)
                 {
@@ -202,6 +213,16 @@ public sealed class DiscordBotService : IDisposable
                     var d = root.GetProperty("d");
                     var msgChannelId = d.GetProperty("channel_id").GetString();
 
+                    if (_isDebugEnabled())
+                    {
+                        var author = d.TryGetProperty("author", out var auth) ? auth : default;
+                        var isBot = author.ValueKind != JsonValueKind.Undefined && author.TryGetProperty("bot", out var b) && b.GetBoolean();
+                        var name = author.ValueKind != JsonValueKind.Undefined && author.TryGetProperty("username", out var u) ? u.GetString() ?? "" : "";
+                        var text = d.TryGetProperty("content", out var c) ? c.GetString() ?? "" : "";
+                        _logger.LogInformation("[DiscordUtilities] [Gateway Event] MESSAGE_CREATE in channel {EventChannel} (Configured: {ConfigChannel}) from {User} (IsBot: {IsBot}): {Text}",
+                            msgChannelId, channelId, name, isBot, text);
+                    }
+
                     if (string.Equals(msgChannelId, channelId, StringComparison.OrdinalIgnoreCase))
                     {
                         var author = d.GetProperty("author");
@@ -218,6 +239,7 @@ public sealed class DiscordBotService : IDisposable
 
                             if (!string.IsNullOrWhiteSpace(content))
                             {
+                                _logger.LogInformation("[DiscordUtilities] Relaying Discord message from {Author} to CS2", authorName);
                                 _onMessageReceived(authorName, content);
                                 _onRawMessageReceived?.Invoke(msgChannelId ?? "", authorId, authorName, content);
                             }
@@ -508,6 +530,7 @@ public sealed class DiscordBotService : IDisposable
             return false;
         }
     }
+
     public static async Task<bool> RemoveGuildMemberRoleAsync(string botToken, string guildId, string userId, string roleId, ILogger? logger = null)
     {
         if (string.IsNullOrWhiteSpace(botToken) || string.IsNullOrWhiteSpace(guildId) ||
@@ -528,5 +551,4 @@ public sealed class DiscordBotService : IDisposable
             return false;
         }
     }
-
 }
