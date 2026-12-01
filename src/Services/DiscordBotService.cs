@@ -469,8 +469,8 @@ public sealed class DiscordBotService : IDisposable
         {
             using var req = new HttpRequestMessage(HttpMethod.Post, $"https://discord.com/api/v10/channels/{channelId}/messages");
             req.Headers.Add("Authorization", $"Bot {botToken}");
-            var payload = JsonSerializer.Serialize(new { content });
-            req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+            var payload = new { content };
+            req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
             using var res = await _httpClient.SendAsync(req);
             if (!res.IsSuccessStatusCode)
                 logger?.LogWarning("[DiscordUtilities] Failed to send Discord message ({Status})", res.StatusCode);
@@ -530,6 +530,7 @@ public sealed class DiscordBotService : IDisposable
             return false;
         }
     }
+
     public static async Task<bool> RemoveGuildMemberRoleAsync(string botToken, string guildId, string userId, string roleId, ILogger? logger = null)
     {
         if (string.IsNullOrWhiteSpace(botToken) || string.IsNullOrWhiteSpace(guildId) ||
@@ -550,5 +551,4 @@ public sealed class DiscordBotService : IDisposable
             return false;
         }
     }
-
 }
